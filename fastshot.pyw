@@ -36,7 +36,7 @@ DEFAULTS = {
     "scan_codes": [51, 52],          # 51 = მძიმე, 52 = წერტილი (ფიზიკური კლავიშები)
     "suppress_keys": True,           # კლავიშები არ იბეჭდება გვერდზე
     "strip_punct": True,             # ველში დარჩენილი „,.“ იშლება
-    "monitor": 1,
+    "monitor": 0,                 # 0 = ყველა მონიტორის სრული სამუშაო სივრცე
     "region": [],
     "paste_delay_ms": 70,
     "enter_delay_ms": 400,
