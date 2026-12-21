@@ -488,7 +488,7 @@ def install_hotkey():
 
     def make_press_handler(code):
         def on_press(_event):
-            global _hotkey_chord_active
+            global _hotkey_chord_active, _hotkey_chord_down
             fire = False
             now = time.monotonic()
 
@@ -514,6 +514,7 @@ def install_hotkey():
                     suppress
                     and other is not None
                     and other["down"]
+                    and other["completed"] == 0
                     and now - other["started"] <= HOTKEY_CHORD_WINDOW
                 ):
                     other["timer"].cancel()
