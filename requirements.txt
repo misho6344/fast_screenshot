@@ -1,0 +1,7 @@
+mss
+keyboard
+pystray
+pillow
+pywinauto
+psutil
+pyinstaller
