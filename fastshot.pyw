@@ -43,7 +43,7 @@ DEFAULTS = {
     "paste_delay_ms": 70,
     "enter_delay_ms": 400,
     "submit": True,
-    "first_tab": False,              # False = მიმდინარე ტაბი, True = ყოველთვის პირველი
+    "first_tab": True,               # ყოველთვის Chrome-ის პირველი ტაბი
     "target_titles": ["chrome", "edge", "brave"],
     "cdp_port": 9222,
     "chrome_path": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -89,6 +89,9 @@ def save_cfg(cfg):
 
 
 CFG = load_cfg()
+# ამ ვერსიაში სამიზნე ყოველთვის პირველი ვებ-ტაბია.
+CFG["first_tab"] = True
+CFG["mode"] = "page_search"
 RUNNING = True
 SHOT_LOCK = threading.Lock()
 
@@ -237,7 +240,7 @@ def bring_chrome_forward():
 
 
 def cdp_pages():
-    conn = http.client.HTTPConnection("127.0.0.1", int(CFG["cdp_port"]), timeout=1.2)
+    conn = http.client.HTTPConnection("127.0.0.1", int(CFG["cdp_port"]), timeout=4.0)
     try:
         conn.request("GET", "/json/list")
         data = json.loads(conn.getresponse().read())
@@ -249,7 +252,7 @@ def cdp_pages():
 
 class CDP:
     def __init__(self, url):
-        self.ws = create_connection(url, timeout=2.0)
+        self.ws = create_connection(url, timeout=5.0, suppress_origin=True)
         self.i = 0
 
     def call(self, method, params=None):
@@ -275,92 +278,88 @@ class CDP:
 JS_FOCUS = r"""
 (() => {
   const strip = %STRIP%;
+  const selector = [
+    'input[type="search"]', 'input[role="searchbox"]', '[role="searchbox"]',
+    'input[name="q"]', 'input[name="s"]', 'input[name="search"]',
+    'input[name="query"]', 'input[name="keyword"]',
+    'input[placeholder*="search" i]', 'input[aria-label*="search" i]',
+    'input[placeholder*="ძებნ"]', 'input[aria-label*="ძებნ"]',
+    'form[role="search"] input:not([type="hidden"])',
+    'form[action*="search" i] input:not([type="hidden"])',
+    '[contenteditable="true"][role="searchbox"]'
+  ].join(',');
+  const visible = el => {
+    const r = el.getBoundingClientRect(), st = getComputedStyle(el);
+    return r.width >= 40 && r.height >= 10 && r.bottom > 0 && r.top < innerHeight &&
+      st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0' &&
+      !el.disabled && !el.readOnly;
+  };
   const score = el => {
-    const s = (el.name+' '+el.id+' '+el.placeholder+' '+(el.getAttribute('aria-label')||'')).toLowerCase();
+    if (!visible(el)) return -1;
+    const form = el.closest('form');
+    const s = [el.type, el.name, el.id, el.placeholder,
+      el.getAttribute('aria-label'), el.getAttribute('role'),
+      form?.getAttribute('role'), form?.getAttribute('action')].join(' ').toLowerCase();
     let v = 0;
-    if (el.type === 'search') v += 60;
-    if (el.getAttribute('role') === 'searchbox') v += 55;
-    if (['q','s','search','query','keyword','keywords'].includes(el.name)) v += 45;
-    if (s.includes('search') || s.includes('ძებნ') || s.includes('query')) v += 40;
+    if (el.type === 'search') v += 100;
+    if (['q','s','search','query','keyword'].includes(el.name)) v += 90;
+    if (s.includes('search') || s.includes('ძებნ')) v += 70;
+    if (el.getAttribute('role') === 'searchbox') v += 80;
+    if (form?.getAttribute('role') === 'search') v += 60;
+    if (form?.getAttribute('action')?.toLowerCase().includes('search')) v += 50;
     const r = el.getBoundingClientRect();
-    if (r.width < 40 || r.height < 10) return -1;
-    const st = getComputedStyle(el);
-    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') return -1;
-    if (r.top > innerHeight || r.bottom < 0) return -1;
-    v += Math.min(r.width, 600) / 20;
-    if (r.top < innerHeight * 0.4) v += 25;
+    v += Math.min(r.width, 600) / 30;
+    if (r.top < innerHeight * 0.4) v += 10;
     return v;
   };
-  let best = null, bestV = 0;
-  const sel = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio])' +
-              ':not([type=submit]):not([type=button]), textarea, [role=searchbox]';
-  for (const el of document.querySelectorAll(sel)) {
+  let best = null, bestScore = 0;
+  for (const el of document.querySelectorAll(selector)) {
     const v = score(el);
-    if (v > bestV) { bestV = v; best = el; }
+    if (v > bestScore) { best = el; bestScore = v; }
   }
   if (!best) return '';
   best.scrollIntoView({block: 'center'});
-  best.focus();
+  best.focus({preventScroll: true});
   if (strip && typeof best.value === 'string' && best.value) {
-    const cleaned = best.value.replace(/[.,]{1,2}\s*$/, '');
+    const cleaned = best.value.replace(/[.,]{1,2}\\s*$/, '');
     if (cleaned !== best.value) {
       best.value = cleaned;
       best.dispatchEvent(new Event('input', {bubbles: true}));
     }
   }
   if (best.setSelectionRange && typeof best.value === 'string') {
-    const n = best.value.length;
-    try { best.setSelectionRange(n, n); } catch (e) {}
+    try { best.setSelectionRange(best.value.length, best.value.length); } catch (e) {}
   }
-  return (best.name || best.id || best.placeholder || best.tagName).slice(0, 50);
+  return (best.name || best.id || best.placeholder ||
+    best.getAttribute('aria-label') || best.tagName).slice(0, 70);
 })()
 """
 
 
-def focus_search_field(allow_switch=True):
-    """საძიებო ველის ფოკუსი. allow_switch=False → ტაბს არ იცვლის."""
+def focus_search_field():
+    """მხოლოდ Chrome-ის პირველი ვებ-ტაბის საძიებო ველი."""
     js = JS_FOCUS.replace("%STRIP%", "true" if CFG.get("strip_punct") else "false")
-    for attempt in range(4):
-        pages = cdp_pages()
-        if not pages:
-            log("cdp: ტაბი არ არის")
-            time.sleep(0.08)
-            continue
-        log(f"cdp ტაბები: {len(pages)} (ცდა {attempt + 1})")
-        for t in pages[:12]:
-            c = None
-            try:
-                c = CDP(t["webSocketDebuggerUrl"])
-                if c.eval("document.hasFocus()") is not True:
-                    continue
-                desc = c.eval(js)
-                log(f"ველი: {desc!r}")
-                if desc:
-                    return True
-            except Exception as e:
-                log(f"eval fail: {e}")
-            finally:
-                if c is not None:
-                    c.close()
-        if not allow_switch:
-            time.sleep(0.08)
-            continue
-        for t in pages[:3]:
-            c = None
-            try:
-                c = CDP(t["webSocketDebuggerUrl"])
-                c.call("Page.bringToFront")
-                desc = c.eval(js)
-                log(f"ველი(გადართვა): {desc!r}")
-                if desc:
-                    return True
-            except Exception as e:
-                log(f"bring/eval fail: {e}")
-            finally:
-                if c is not None:
-                    c.close()
-        time.sleep(0.12)
-    return False
+    pages = cdp_pages()
+    if not pages:
+        raise RuntimeError("Chrome-ში ვებ-ტაბი ვერ მოიძებნა")
+    target = pages[0]
+    log(f"პირველი ტაბი: {target.get('title', '')[:100]} | {target.get('url', '')[:160]}")
+    c = None
+    try:
+        c = CDP(target["webSocketDebuggerUrl"])
+        c.call("Page.enable")
+        c.call("Runtime.enable")
+        c.call("Page.bringToFront")
+        time.sleep(0.15)
+        desc = c.eval(js)
+        if not desc:
+            raise RuntimeError("პირველ ტაბში საძიებო ველი ვერ მოიძებნა")
+        log(f"პირველი ტაბის საძიებო ველი: {desc!r}")
+        return True
+    finally:
+        if c is not None:
+            c.close()
+
 
 
 LAT = []
@@ -409,24 +408,20 @@ def _shot(manual=False):
         return
     time.sleep(CFG["paste_delay_ms"] / 1000.0)
 
-    # 3) საძიებო ველი მიმდინარე ტაბში
-    ok = False
-    if CFG.get("mode") == "page_search":
-        try:
-            if CFG.get("first_tab"):
-                keyboard.send("ctrl+1")
-                time.sleep(0.12)
-            ok = focus_search_field(allow_switch=bool(CFG.get("first_tab")))
-        except Exception as e:
-            log(f"cdp FAIL: {e}")
-    if not ok:
-        log("სარეზერვო: Ctrl+L")
-        keyboard.send("ctrl+l")
-        time.sleep(0.10)
+    # 3) ყოველთვის პირველი Chrome ტაბის ვებსაიტის საძიებო ველი.
+    # Ctrl+L fallback გამორთულია — მისამართის ზოლი სამიზნე არ არის.
+    try:
+        keyboard.send("ctrl+1")
+        time.sleep(0.18)
+        focus_search_field()
+    except Exception as e:
+        log(f"პირველი ტაბის საძიებო ველში გადასვლა ვერ მოხერხდა: {e}")
+        fatal(f"სქრინშოტი აღებულია, მაგრამ პირველ ტაბში საძიებო ველი ვერ მოიძებნა.\\n\\n{e}")
+        return
 
-    # 4) ჩასმა + გაგზავნა
+    # 4) სურათის ჩასმა და ძებნის გაშვება.
     keyboard.send("ctrl+v")
-    log("ctrl+v გაგზავნილია")
+    log("სურათის ჩასმის ბრძანება გაგზავნილია")
     if CFG.get("submit"):
         time.sleep(CFG["enter_delay_ms"] / 1000.0)
         keyboard.send("enter")
