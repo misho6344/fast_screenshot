@@ -243,7 +243,7 @@ def bring_chrome_forward():
 
 
 def focus_search_field(hwnd):
-    """Chrome-ის პირველ ტაბში Gemini-ის prompt ველის პოვნა Windows UI Automation-ით."""
+    """Chrome-ის პირველ ტაბში საიტის ტექსტური ძიების/შეტყობინების ველის პოვნა UI Automation-ით."""
     try:
         from pywinauto import Desktop
     except Exception as e:
@@ -257,6 +257,19 @@ def focus_search_field(hwnd):
 
     candidates = []
     visible_fields = []
+    # მხოლოდ აშკარად ტექსტურ საძიებო/შეტყობინების ველებს ვირჩევთ.
+    positive_terms = (
+        "search", "find", "query", "keyword", "prompt", "message",
+        "ask", "type a message", "write a message", "enter text",
+        "ძიებ", "ძებნ", "მოძებნ", "შეტყობინ", "მომწერ", "კითხვის",
+        "მოთხოვნ", "ტექსტის შეყვან"
+    )
+    negative_terms = (
+        "address", "omnibox", "location bar", "მისამართ",
+        "password", "email", "username", "user name", "phone",
+        "სახელი", "პაროლი", "ელფოსტ", "ელ.ფოსტ", "ტელეფონ"
+    )
+
     for control in win.descendants():
         try:
             info = control.element_info
@@ -268,16 +281,14 @@ def focus_search_field(hwnd):
             cls = (info.class_name or "").strip()
             meta = " ".join((name, aid, cls)).lower()
 
-            # Chrome-ის მისამართის/ძიების ზოლი არასდროს ავირჩიოთ.
-            if any(term in meta for term in (
-                "address", "omnibox", "location bar", "მისამართ"
-            )):
+            # მისამართის ზოლი და პირადი მონაცემების ველები არასდროს ავირჩიოთ.
+            if any(term in meta for term in negative_terms):
                 continue
 
             try:
                 rect = info.rectangle
                 width, height = rect.width(), rect.height()
-                if width <= 0 or height <= 0:
+                if width < 100 or height < 15:
                     continue
             except Exception:
                 continue
@@ -285,25 +296,24 @@ def focus_search_field(hwnd):
             label = name or aid or cls or "(უსახელო)"
             visible_fields.append(f"{ctype}:{label[:100]}")
 
-            # Gemini-ის prompt ველის ზუსტი/ცნობილი სახელები.
-            gemini_prompt = (
-                "enter a prompt for gemini" in meta
-                or ("gemini" in meta and any(
+            matches = [term for term in positive_terms if term in meta]
+            if matches:
+                # უფრო კონკრეტულ, პირდაპირ დასახელებულ ველს უპირატესობა აქვს.
+                score = 100 + max(len(term) for term in matches)
+                if "gemini" in meta and any(
                     term in meta for term in ("prompt", "message", "ask")
-                ))
-            )
-            if gemini_prompt:
-                # სამიზნე ველი უნდა იყოს რეალურად ხილული და საკმარისი ზომის.
-                if width >= 100 and height >= 15:
-                    candidates.append((200, control, label))
+                ):
+                    score += 10
+                candidates.append((score, control, label))
         except Exception:
             continue
 
     if not candidates:
-        log("UIA ველები (Gemini prompt ვერ მოიძებნა): " + repr(visible_fields[:40]))
+        log("UIA ველები (საძიებო/შეტყობინების ველი ვერ მოიძებნა): " + repr(visible_fields[:40]))
         raise RuntimeError(
-            "Gemini-ის prompt ველი ვერ ამოვიცანი. "
-            "სხვა ველში სურათს განზრახ არ ჩავსვამ."
+            "პირველ ტაბში საიტის საძიებო ან შეტყობინების ველი ვერ ამოვიცანი. "
+            "ველს უნდა ჰქონდეს ამოცნობადი სახელი, მაგალითად Search, Ask, Prompt ან Message. "
+            "გაურკვეველ ველში სურათს განზრახ არ ჩავსვამ."
         )
 
     candidates.sort(key=lambda item: item[0], reverse=True)
@@ -313,7 +323,7 @@ def focus_search_field(hwnd):
     except Exception:
         target.set_focus()
     time.sleep(0.15)
-    log(f"Gemini prompt ველი: {description!r}, score={score}")
+    log(f"საიტის ტექსტური ველი: {description!r}, score={score}")
     return True
 
 
