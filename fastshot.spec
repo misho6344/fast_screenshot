@@ -1,18 +1,27 @@
 # -*- mode: python ; coding: utf-8 -*-
+"""PyInstaller spec for building FastShot from this repository directory."""
+from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent
 
 a = Analysis(
-    ['C:/Users/user/Desktop/სქრინშოტი/fastshot.pyw'],
-    pathex=[],
+    [str(ROOT / "fastshot.pyw")],
+    pathex=[str(ROOT)],
     binaries=[],
     datas=[],
-    hiddenimports=['pystray._win32', 'keyboard'],
+    hiddenimports=[
+        "pystray._win32",
+        "keyboard",
+        "pywinauto",
+        "pywinauto.controls.uiawrapper",
+        "psutil",
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
     excludes=[],
     noarchive=False,
-    optimize=0,
+    optimize=1,
 )
 pyz = PYZ(a.pure)
 
@@ -22,7 +31,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='fastshot',
+    name="fastshot",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -36,5 +45,4 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     uac_admin=True,
-    icon=['C:/Users/user/AppData/Local/Temp/fastshot.ico'],
 )
