@@ -428,20 +428,57 @@ def _shot(manual=False):
 
 # ---------------- ჰოთკიზი ----------------
 _handles = []
+_hotkey_lock = threading.RLock()
+_hotkey_pending = {}
+_hotkey_forwarded = set()
+_hotkey_chord_active = False
+_hotkey_chord_down = set()
+HOTKEY_CHORD_WINDOW = 0.10
+
+
+def _flush_pending_key(code, token):
+    """თუ მეორე კლავიში დროულად არ დაიჭირა, დაგვიანებული ჩვეულებრივი ღილაკი გაატაროს."""
+    with _hotkey_lock:
+        item = _hotkey_pending.get(code)
+        if item is None or item["token"] is not token:
+            return
+        del _hotkey_pending[code]
+
+        # სწრაფი ცალკეული დაჭერები რიგით აღვადგინოთ.
+        for _ in range(item["completed"]):
+            keyboard.send(code)
+
+        if item["down"]:
+            # ფიზიკური კლავიში ჯერ კიდევ დაჭერილია; გავატაროთ press,
+            # ხოლო რეალურ release-ს ქვემოთ არსებული hook გაატარებს.
+            _hotkey_forwarded.add(code)
+            keyboard.press(code)
 
 
 def install_hotkey():
-    """დაარეგისტრიროს მხოლოდ მძიმე+წერტილის ერთდროული კომბინაცია."""
-    global _handles
+    """მძიმე და წერტილი ჩვეულებრივ მუშაობს; მხოლოდ ერთდროული კომბინაცია იბლოკება."""
+    global _handles, _hotkey_chord_active
+
+    # ძველი hook-ები მოვხსნათ. ჯერ pending ცალკეული კლავიშები აღვადგინოთ.
     for handle in _handles:
         try:
-            keyboard.remove_hotkey(handle)
+            keyboard.unhook(handle)
         except Exception:
-            try:
-                keyboard.unhook(handle)
-            except Exception:
-                pass
+            pass
     _handles = []
+
+    with _hotkey_lock:
+        pending = list(_hotkey_pending.items())
+        _hotkey_pending.clear()
+        for code, item in pending:
+            item["timer"].cancel()
+            for _ in range(item["completed"]):
+                keyboard.send(code)
+            if item["down"]:
+                keyboard.press(code)
+        _hotkey_forwarded.clear()
+        _hotkey_chord_active = False
+        _hotkey_chord_down.clear()
 
     codes = [int(c) for c in CFG["scan_codes"]]
     if len(codes) != 2 or len(set(codes)) != 2:
@@ -449,16 +486,111 @@ def install_hotkey():
 
     suppress = bool(CFG.get("suppress_keys", True))
 
-    def fire():
-        log(f"ჰოთკიზი დაიჭირა: {sorted(codes)}")
-        threading.Thread(target=do_shot, daemon=True).start()
+    def make_press_handler(code):
+        def on_press(_event):
+            global _hotkey_chord_active
+            fire = False
+            now = time.monotonic()
 
-    # keyboard.add_hotkey suppress=True-ს მხოლოდ წარმატებულ სრულ კომბინაციაზე იყენებს.
-    # თითოეული კლავიშის ცალკე suppress hook აღარ არსებობს, ამიტომ ცალკე "," და "."
-    # ჩვეულებრივად იბეჭდება, ხოლო ერთად დაჭერისას კომბინაცია იბლოკება.
-    handle = keyboard.add_hotkey(codes, fire, suppress=suppress)
-    _handles.append(handle)
-    log(f"ჰოთკიზი დაყენებულია: scan codes {codes}, chord_suppress={suppress}")
+            with _hotkey_lock:
+                if _hotkey_chord_active:
+                    _hotkey_chord_down.add(code)
+                    return False if suppress else True
+
+                if code in _hotkey_forwarded:
+                    # უკვე გატარებული კლავიშის autorepeat ჩვეულებრივ გავიდეს.
+                    return True
+
+                current = _hotkey_pending.get(code)
+                if current is not None:
+                    # იგივე ფიზიკური კლავიშის განმეორებითი KEY_DOWN.
+                    if not current["down"]:
+                        current["down"] = True
+                    return False if suppress else True
+
+                other_code = next(c for c in codes if c != code)
+                other = _hotkey_pending.get(other_code)
+                if (
+                    suppress
+                    and other is not None
+                    and other["down"]
+                    and now - other["started"] <= HOTKEY_CHORD_WINDOW
+                ):
+                    other["timer"].cancel()
+                    del _hotkey_pending[other_code]
+                    _hotkey_chord_active = True
+                    _hotkey_chord_down = {other_code, code}
+                    fire = True
+                elif suppress:
+                    token = object()
+                    timer = threading.Timer(
+                        HOTKEY_CHORD_WINDOW, _flush_pending_key, args=(code, token)
+                    )
+                    timer.daemon = True
+                    _hotkey_pending[code] = {
+                        "token": token,
+                        "timer": timer,
+                        "started": now,
+                        "down": True,
+                        "completed": 0,
+                    }
+                    timer.start()
+                else:
+                    # suppress_keys=False რეჟიმში კლავიშები დაუყოვნებლივ გადის.
+                    # მხოლოდ დაჭერის მდგომარეობას ვაკვირდებით.
+                    _hotkey_chord_down.add(code)
+                    if other_code in _hotkey_chord_down:
+                        _hotkey_chord_active = True
+                        fire = True
+
+            if fire:
+                log(f"ჰოთკიზი დაიჭირა: {sorted(codes)}")
+                threading.Thread(target=do_shot, daemon=True).start()
+            return False if suppress else True
+
+        return on_press
+
+    def make_release_handler(code):
+        def on_release(_event):
+            global _hotkey_chord_active
+            with _hotkey_lock:
+                if _hotkey_chord_active:
+                    _hotkey_chord_down.discard(code)
+                    if not _hotkey_chord_down:
+                        _hotkey_chord_active = False
+                    return False if suppress else True
+
+                item = _hotkey_pending.get(code)
+                if item is not None and item["down"]:
+                    item["down"] = False
+                    item["completed"] += 1
+                    return False if suppress else True
+
+                if code in _hotkey_forwarded:
+                    _hotkey_forwarded.discard(code)
+                    # სინთეზური key-down უკვე გატარებულია; რეალური key-up-იც
+                    # უნდა გავიდეს, რომ ღილაკი დაჭერილ მდგომარეობაში არ დარჩეს.
+                    return True
+
+                _hotkey_chord_down.discard(code)
+                return True
+
+        return on_release
+
+    # suppress hook-ები გადაწყვეტილებას თითოეულ event-ზე callback-ის დაბრუნებული
+    # მნიშვნელობით იღებენ. უბრალო დაჭერისას event დროებით ინახება და აღდგება.
+    for code in codes:
+        _handles.append(
+            keyboard.on_press_key(code, make_press_handler(code), suppress=suppress)
+        )
+        _handles.append(
+            keyboard.on_release_key(code, make_release_handler(code), suppress=suppress)
+        )
+
+    log(
+        f"ჰოთკიზი დაყენებულია: scan codes {codes}, "
+        f"selective_suppress={suppress}, delay={HOTKEY_CHORD_WINDOW * 1000:.0f}ms"
+    )
 
 
 def watchdog():
