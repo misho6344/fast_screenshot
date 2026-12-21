@@ -431,45 +431,34 @@ _handles = []
 
 
 def install_hotkey():
+    """დაარეგისტრიროს მხოლოდ მძიმე+წერტილის ერთდროული კომბინაცია."""
     global _handles
-    for h in _handles:
+    for handle in _handles:
         try:
-            keyboard.unhook(h)
+            keyboard.remove_hotkey(handle)
         except Exception:
-            pass
+            try:
+                keyboard.unhook(handle)
+            except Exception:
+                pass
     _handles = []
 
     codes = [int(c) for c in CFG["scan_codes"]]
-    state, fired = set(), [False]
-    suppress = bool(CFG.get("suppress_keys"))
+    if len(codes) != 2 or len(set(codes)) != 2:
+        raise ValueError("ჰოთკიზს ზუსტად ორი განსხვავებული scan code უნდა ჰქონდეს")
 
-    def press(e):
-        try:
-            code = e.scan_code
-        except Exception:
-            return
-        if code not in codes:
-            return
-        state.add(code)
-        if not fired[0] and set(codes) <= state:
-            fired[0] = True
-            log(f"ჰოთკიზი დაიჭირა: {sorted(state)}")
-            threading.Thread(target=do_shot, daemon=True).start()
+    suppress = bool(CFG.get("suppress_keys", True))
 
-    def release(e):
-        try:
-            code = e.scan_code
-        except Exception:
-            return
-        if code in codes:
-            state.discard(code)
-            if not state:
-                fired[0] = False
+    def fire():
+        log(f"ჰოთკიზი დაიჭირა: {sorted(codes)}")
+        threading.Thread(target=do_shot, daemon=True).start()
 
-    for c in codes:
-        _handles.append(keyboard.on_press_key(c, press, suppress=suppress))
-        _handles.append(keyboard.on_release_key(c, release, suppress=suppress))
-    log(f"ჰოთკიზი დაყენებულია: სკან-კოდები {codes}, suppress={suppress}")
+    # keyboard.add_hotkey suppress=True-ს მხოლოდ წარმატებულ სრულ კომბინაციაზე იყენებს.
+    # თითოეული კლავიშის ცალკე suppress hook აღარ არსებობს, ამიტომ ცალკე "," და "."
+    # ჩვეულებრივად იბეჭდება, ხოლო ერთად დაჭერისას კომბინაცია იბლოკება.
+    handle = keyboard.add_hotkey(codes, fire, suppress=suppress)
+    _handles.append(handle)
+    log(f"ჰოთკიზი დაყენებულია: scan codes {codes}, chord_suppress={suppress}")
 
 
 def watchdog():
