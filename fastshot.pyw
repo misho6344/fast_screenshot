@@ -92,6 +92,7 @@ CFG = load_cfg()
 # ამ ვერსიაში სამიზნე ყოველთვის პირველი ვებ-ტაბია.
 CFG["first_tab"] = True
 CFG["mode"] = "page_search"
+CFG["target_titles"] = ["chrome"]
 RUNNING = True
 SHOT_LOCK = threading.Lock()
 
@@ -321,7 +322,7 @@ JS_FOCUS = r"""
   best.scrollIntoView({block: 'center'});
   best.focus({preventScroll: true});
   if (strip && typeof best.value === 'string' && best.value) {
-    const cleaned = best.value.replace(/[.,]{1,2}\\s*$/, '');
+    const cleaned = best.value.replace(/[.,]{1,2}\s*$/, '');
     if (cleaned !== best.value) {
       best.value = cleaned;
       best.dispatchEvent(new Event('input', {bubbles: true}));
@@ -577,11 +578,7 @@ def main():
         pystray.MenuItem("ლოგი", lambda i, it: os.startfile(LOG_PATH)),
         pystray.MenuItem("სიჩქარის გაზომვა", bench),
         pystray.MenuItem("პორტის შემოწმება", test_cdp),
-        pystray.MenuItem("ტაბი: პირველი", switch_tab_mode,
-                         checked=lambda i: CFG.get("first_tab")),
         pystray.MenuItem("ჰოთკიზის გადატვირთვა", reinstall),
-        pystray.MenuItem("რეჟიმი: მისამართის ზოლი", switch_mode,
-                         checked=lambda i: CFG["mode"] == "omnibox"),
         pystray.MenuItem("კონფიგი", lambda i, it: os.startfile(CFG_PATH)),
         pystray.MenuItem("გასვლა (3 წუთში ბრუნდება)", quit_),
         pystray.MenuItem("სრულად გამორთვა", full_uninstall_and_quit),
