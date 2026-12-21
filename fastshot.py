@@ -388,6 +388,9 @@ def _shot(manual=False):
         log(f"clipboard FAIL: {e}")
         fatal(f"კლიპბორდში ჩასმა ვერ მოხდა:\n{e}")
         return
+    finally:
+        # სურათის საკუთარი მეხსიერება აღარ გვჭირდება — Clipboard-ს უკვე თავისი ასლი აქვს.
+        img.close()
     t2 = perf_counter()
     log(f"კადრი {1000*(t1-t0):.0f}მს, კლიპბორდი {1000*(t2-t0):.0f}მს")
 
