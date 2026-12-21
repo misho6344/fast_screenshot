@@ -89,6 +89,9 @@ def save_cfg(cfg):
 
 
 CFG = load_cfg()
+# ამ ვერსიაში სამიზნე ყოველთვის პირველი ვებ-ტაბია.
+CFG["first_tab"] = True
+CFG["mode"] = "page_search"
 RUNNING = True
 SHOT_LOCK = threading.Lock()
 
@@ -237,7 +240,7 @@ def bring_chrome_forward():
 
 
 def cdp_pages():
-    conn = http.client.HTTPConnection("127.0.0.1", int(CFG["cdp_port"]), timeout=1.2)
+    conn = http.client.HTTPConnection("127.0.0.1", int(CFG["cdp_port"]), timeout=4.0)
     try:
         conn.request("GET", "/json/list")
         data = json.loads(conn.getresponse().read())
@@ -249,7 +252,7 @@ def cdp_pages():
 
 class CDP:
     def __init__(self, url):
-        self.ws = create_connection(url, timeout=2.0)
+        self.ws = create_connection(url, timeout=5.0, suppress_origin=True)
         self.i = 0
 
     def call(self, method, params=None):
@@ -317,50 +320,30 @@ JS_FOCUS = r"""
 """
 
 
-def focus_search_field(allow_switch=True):
-    """საძიებო ველის ფოკუსი. allow_switch=False → ტაბს არ იცვლის."""
+def focus_search_field():
+    """მხოლოდ Chrome-ის პირველი ვებ-ტაბის საძიებო ველი."""
     js = JS_FOCUS.replace("%STRIP%", "true" if CFG.get("strip_punct") else "false")
-    for attempt in range(4):
-        pages = cdp_pages()
-        if not pages:
-            log("cdp: ტაბი არ არის")
-            time.sleep(0.08)
-            continue
-        log(f"cdp ტაბები: {len(pages)} (ცდა {attempt + 1})")
-        for t in pages[:12]:
-            c = None
-            try:
-                c = CDP(t["webSocketDebuggerUrl"])
-                if c.eval("document.hasFocus()") is not True:
-                    continue
-                desc = c.eval(js)
-                log(f"ველი: {desc!r}")
-                if desc:
-                    return True
-            except Exception as e:
-                log(f"eval fail: {e}")
-            finally:
-                if c is not None:
-                    c.close()
-        if not allow_switch:
-            time.sleep(0.08)
-            continue
-        for t in pages[:3]:
-            c = None
-            try:
-                c = CDP(t["webSocketDebuggerUrl"])
-                c.call("Page.bringToFront")
-                desc = c.eval(js)
-                log(f"ველი(გადართვა): {desc!r}")
-                if desc:
-                    return True
-            except Exception as e:
-                log(f"bring/eval fail: {e}")
-            finally:
-                if c is not None:
-                    c.close()
-        time.sleep(0.12)
-    return False
+    pages = cdp_pages()
+    if not pages:
+        raise RuntimeError("Chrome-ში ვებ-ტაბი ვერ მოიძებნა")
+    target = pages[0]
+    log(f"პირველი ტაბი: {target.get('title', '')[:100]} | {target.get('url', '')[:160]}")
+    c = None
+    try:
+        c = CDP(target["webSocketDebuggerUrl"])
+        c.call("Page.enable")
+        c.call("Runtime.enable")
+        c.call("Page.bringToFront")
+        time.sleep(0.15)
+        desc = c.eval(js)
+        if not desc:
+            raise RuntimeError("პირველ ტაბში საძიებო ველი ვერ მოიძებნა")
+        log(f"პირველი ტაბის საძიებო ველი: {desc!r}")
+        return True
+    finally:
+        if c is not None:
+            c.close()
+
 
 
 LAT = []
@@ -409,24 +392,20 @@ def _shot(manual=False):
         return
     time.sleep(CFG["paste_delay_ms"] / 1000.0)
 
-    # 3) საძიებო ველი მიმდინარე ტაბში
-    ok = False
-    if CFG.get("mode") == "page_search":
-        try:
-            if CFG.get("first_tab"):
-                keyboard.send("ctrl+1")
-                time.sleep(0.12)
-            ok = focus_search_field(allow_switch=bool(CFG.get("first_tab")))
-        except Exception as e:
-            log(f"cdp FAIL: {e}")
-    if not ok:
-        log("სარეზერვო: Ctrl+L")
-        keyboard.send("ctrl+l")
-        time.sleep(0.10)
+    # 3) ყოველთვის პირველი Chrome ტაბის ვებსაიტის საძიებო ველი.
+    # Ctrl+L fallback გამორთულია — მისამართის ზოლი სამიზნე არ არის.
+    try:
+        keyboard.send("ctrl+1")
+        time.sleep(0.18)
+        focus_search_field()
+    except Exception as e:
+        log(f"პირველი ტაბის საძიებო ველში გადასვლა ვერ მოხერხდა: {e}")
+        fatal(f"სქრინშოტი აღებულია, მაგრამ პირველ ტაბში საძიებო ველი ვერ მოიძებნა.\\n\\n{e}")
+        return
 
-    # 4) ჩასმა + გაგზავნა
+    # 4) სურათის ჩასმა და ძებნის გაშვება.
     keyboard.send("ctrl+v")
-    log("ctrl+v გაგზავნილია")
+    log("სურათის ჩასმის ბრძანება გაგზავნილია")
     if CFG.get("submit"):
         time.sleep(CFG["enter_delay_ms"] / 1000.0)
         keyboard.send("enter")
