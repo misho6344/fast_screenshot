@@ -43,7 +43,7 @@ DEFAULTS = {
     "paste_delay_ms": 70,
     "enter_delay_ms": 400,
     "submit": True,
-    "first_tab": False,              # False = მიმდინარე ტაბი, True = ყოველთვის პირველი
+    "first_tab": True,               # ყოველთვის Chrome-ის პირველი ტაბი
     "target_titles": ["chrome", "edge", "brave"],
     "cdp_port": 9222,
     "chrome_path": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
