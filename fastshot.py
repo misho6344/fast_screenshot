@@ -261,7 +261,7 @@ def focus_search_field(hwnd):
         try:
             info = control.element_info
             ctype = info.control_type or ""
-            if ctype not in ("Edit", "ComboBox", "Document"):
+            if ctype not in ("Edit", "ComboBox"):
                 continue
             name = (info.name or "").strip()
             aid = (info.automation_id or "").strip()
@@ -293,9 +293,21 @@ def focus_search_field(hwnd):
             continue
 
     if not candidates:
+        visible_fields = []
+        try:
+            for control in win.descendants():
+                info = control.element_info
+                if info.control_type in ("Edit", "ComboBox"):
+                    label = (info.name or info.automation_id or info.class_name or "").strip()
+                    if label:
+                        visible_fields.append(f"{info.control_type}:{label[:70]}")
+        except Exception:
+            pass
+        log("UIA ველები (საძიებო ვერ მოიძებნა): " + repr(visible_fields[:30]))
         raise RuntimeError(
-            "პირველ ტაბში UI Automation-ით საძიებო ველი ვერ ამოვიცანი. "
-            "საიტმა შესაძლოა საძიებო ველი Windows Accessibility-ს არ გაუმჟღავნოს."
+            "პირველ ტაბში საძიებო ველი Windows UI Automation-ით ვერ ამოვიცანი. "
+            "საიტმა შესაძლოა ველი Accessibility-ს არ გაუმჟღავნოს ან მას Search სახელი არ ჰქონდეს. "
+            "სხვა ველში სურათს განზრახ არ ჩავსვამ."
         )
     candidates.sort(key=lambda item: item[0], reverse=True)
     score, target, description = candidates[0]
@@ -350,7 +362,7 @@ def _shot(manual=False):
     # 2) Chrome წინა პლანზე (ტაბს არ ვცვლით, თუ first_tab ჩართული არაა)
     hwnd = bring_chrome_forward()
     if not hwnd:
-        fatal("Chrome ვერ მოიძებნა. შეამოწმე config.json-ში chrome_path.")
+        fatal("გახსნილი Google Chrome ვერ მოიძებნა. FastShot Chrome-ს ავტომატურად არ გახსნის.")
         return
     time.sleep(CFG["paste_delay_ms"] / 1000.0)
 
