@@ -17,9 +17,10 @@ EXE = os.path.join(TARGET, "fastshot.exe")
 USER = f'{os.environ["USERDOMAIN"]}\\{os.environ["USERNAME"]}'
 
 print("1/5 დამოკიდებულებები...")
-subprocess.check_call([sys.executable, "-m", "pip", "install", "-q",
-                       "mss", "keyboard", "pystray", "pillow", "pywinauto", "psutil",
-                       "pyinstaller"])
+subprocess.check_call([
+    sys.executable, "-m", "pip", "install", "-q",
+    "-r", os.path.join(HERE, "requirements.txt"), "pyinstaller"
+])
 
 print("2/5 აიქონი...")
 from PIL import Image, ImageDraw
