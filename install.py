@@ -19,7 +19,7 @@ CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 
 print("1/5 დამოკიდებულებები...")
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q",
-                       "mss", "keyboard", "pystray", "pillow", "websocket-client",
+                       "mss", "keyboard", "pystray", "pillow", "pywinauto", "psutil",
                        "pyinstaller"])
 
 print("2/5 აიქონი...")
