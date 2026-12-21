@@ -4,7 +4,6 @@
 import ctypes
 import ctypes.wintypes as wt
 import faulthandler
-import http.client
 import io
 import json
 import os
@@ -19,7 +18,6 @@ import keyboard
 import winsound
 from PIL import Image, ImageDraw
 import pystray
-from websocket import create_connection
 
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -38,16 +36,13 @@ DEFAULTS = {
     "scan_codes": [51, 52],          # 51 = მძიმე, 52 = წერტილი (ფიზიკური კლავიშები)
     "suppress_keys": True,           # კლავიშები არ იბეჭდება გვერდზე
     "strip_punct": True,             # ველში დარჩენილი „,.“ იშლება
-    "monitor": 1,
+    "monitor": 0,                 # 0 = ყველა მონიტორის სრული სამუშაო სივრცე
     "region": [],
     "paste_delay_ms": 70,
     "enter_delay_ms": 400,
     "submit": True,
     "first_tab": True,               # ყოველთვის Chrome-ის პირველი ტაბი
     "target_titles": ["chrome", "edge", "brave"],
-    "cdp_port": 9222,
-    "chrome_path": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    "chrome_profile": os.path.join(os.environ.get("LOCALAPPDATA", ""), "ChromeFastShot"),
     "mode": "page_search",
     "beep": True,
 }
@@ -213,154 +208,104 @@ def set_foreground(hwnd):
         user32.AttachThreadInput(b, a, False)
 
 
-def launch_chrome():
-    exe = CFG["chrome_path"]
-    if not os.path.exists(exe):
-        log("chrome.exe ვერ მოიძებნა")
-        return False
-    log("Chrome-ს ვუშვებ დებაგ-პორტით")
-    subprocess.Popen([exe, f'--remote-debugging-port={CFG["cdp_port"]}',
-                      f'--user-data-dir={CFG["chrome_profile"]}',
-                      "--restore-last-session", "--no-first-run",
-                      "--no-default-browser-check"])
-    time.sleep(2.0)
-    return True
-
-
 def bring_chrome_forward():
-    hwnd = find_window()
-    if not hwnd:
-        if not launch_chrome():
-            return None
-        hwnd = find_window()
-        if not hwnd:
-            return None
+    """იპოვოს უკვე გაშვებული Chrome-ის მთავარი ფანჯარა; ახალ პროფილს/Chrome-ს არ ქმნის."""
+    found = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def cb(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and window_title(hwnd):
+            pid = wt.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            try:
+                import psutil
+                name = psutil.Process(pid.value).name().lower()
+            except Exception:
+                name = ""
+            if name == "chrome.exe":
+                # Chrome-ის ზედა დონის მთავარი ფანჯარა და არა popup/tool window
+                cls = ctypes.create_unicode_buffer(256)
+                user32.GetClassNameW(hwnd, cls, 256)
+                if cls.value == "Chrome_WidgetWin_1":
+                    found.append(hwnd)
+        return True
+
+    user32.EnumWindows(cb, 0)
+    if not found:
+        return None
+    # უპირატესობა მიანიჭე უკვე აქტიურ Chrome-ს; სხვა შემთხვევაში პირველ მთავარ ფანჯარას.
+    current = user32.GetForegroundWindow()
+    hwnd = current if current in found else found[0]
     if not set_foreground(hwnd):
-        log("ფოკუსი ვერ გადავიტანე — მაინც ვცდი")
+        log("Chrome-ზე ფოკუსის გადატანა ვერ დადასტურდა")
+        return None
     return hwnd
 
 
-def cdp_pages():
-    conn = http.client.HTTPConnection("127.0.0.1", int(CFG["cdp_port"]), timeout=4.0)
+def focus_search_field(hwnd):
+    """Chrome-ის პირველი ტაბის ვებ-კონტენტში საძიებო Edit-ის პოვნა Windows UI Automation-ით."""
     try:
-        conn.request("GET", "/json/list")
-        data = json.loads(conn.getresponse().read())
-    finally:
-        conn.close()
-    return [t for t in data if t.get("type") == "page"
-            and not t.get("url", "").startswith(("chrome://", "devtools://"))]
+        from pywinauto import Desktop
+    except Exception as e:
+        raise RuntimeError("UI Automation ბიბლიოთეკა არ არის დაყენებული (pywinauto)") from e
 
+    win = Desktop(backend="uia").window(handle=hwnd)
+    try:
+        win.wait("exists enabled visible", timeout=3)
+    except Exception:
+        pass
 
-class CDP:
-    def __init__(self, url):
-        self.ws = create_connection(url, timeout=5.0, suppress_origin=True)
-        self.i = 0
-
-    def call(self, method, params=None):
-        self.i += 1
-        self.ws.send(json.dumps({"id": self.i, "method": method, "params": params or {}}))
-        while True:
-            m = json.loads(self.ws.recv())
-            if m.get("id") == self.i:
-                return m.get("result", {})
-
-    def eval(self, expr):
-        r = self.call("Runtime.evaluate",
-                      {"expression": expr, "returnByValue": True, "awaitPromise": True})
-        return r.get("result", {}).get("value")
-
-    def close(self):
+    candidates = []
+    # Chrome-ის UIA ხე შეიძლება ღრმა იყოს; ვეძებთ მხოლოდ რედაქტირებად ველებს.
+    for control in win.descendants():
         try:
-            self.ws.close()
+            info = control.element_info
+            ctype = info.control_type or ""
+            if ctype not in ("Edit", "ComboBox", "Document"):
+                continue
+            name = (info.name or "").strip()
+            aid = (info.automation_id or "").strip()
+            cls = (info.class_name or "").strip()
+            meta = " ".join((name, aid, cls)).lower()
+            # მისამართის ზოლი არასდროს არის საძიებო ველი.
+            if "omnibox" in meta or "address" in meta or "მისამართ" in meta:
+                continue
+            score = 0
+            terms = ("search", "ძებნ", "ძიებ", "find", "query", "keyword")
+            if any(t in meta for t in terms):
+                score += 100
+            if "search" in aid.lower() or "search" in cls.lower():
+                score += 60
+            try:
+                rect = info.rectangle
+                width = rect.width()
+                height = rect.height()
+                if width >= 100 and height >= 15:
+                    score += 10
+                if width <= 0 or height <= 0:
+                    continue
+            except Exception:
+                continue
+            # ცარიელი/უსახელო Edit-ები არ ავირჩიოთ, რათა შემთხვევით სხვა ველში არ ჩავწეროთ.
+            if score >= 100:
+                candidates.append((score, control, name or aid or cls))
         except Exception:
-            pass
+            continue
 
-
-JS_FOCUS = r"""
-(() => {
-  const strip = %STRIP%;
-  const selector = [
-    'input[type="search"]', 'input[role="searchbox"]', '[role="searchbox"]',
-    'input[name="q"]', 'input[name="s"]', 'input[name="search"]',
-    'input[name="query"]', 'input[name="keyword"]',
-    'input[placeholder*="search" i]', 'input[aria-label*="search" i]',
-    'input[placeholder*="ძებნ"]', 'input[aria-label*="ძებნ"]',
-    'form[role="search"] input:not([type="hidden"])',
-    'form[action*="search" i] input:not([type="hidden"])',
-    '[contenteditable="true"][role="searchbox"]'
-  ].join(',');
-  const visible = el => {
-    const r = el.getBoundingClientRect(), st = getComputedStyle(el);
-    return r.width >= 40 && r.height >= 10 && r.bottom > 0 && r.top < innerHeight &&
-      st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0' &&
-      !el.disabled && !el.readOnly;
-  };
-  const score = el => {
-    if (!visible(el)) return -1;
-    const form = el.closest('form');
-    const s = [el.type, el.name, el.id, el.placeholder,
-      el.getAttribute('aria-label'), el.getAttribute('role'),
-      form?.getAttribute('role'), form?.getAttribute('action')].join(' ').toLowerCase();
-    let v = 0;
-    if (el.type === 'search') v += 100;
-    if (['q','s','search','query','keyword'].includes(el.name)) v += 90;
-    if (s.includes('search') || s.includes('ძებნ')) v += 70;
-    if (el.getAttribute('role') === 'searchbox') v += 80;
-    if (form?.getAttribute('role') === 'search') v += 60;
-    if (form?.getAttribute('action')?.toLowerCase().includes('search')) v += 50;
-    const r = el.getBoundingClientRect();
-    v += Math.min(r.width, 600) / 30;
-    if (r.top < innerHeight * 0.4) v += 10;
-    return v;
-  };
-  let best = null, bestScore = 0;
-  for (const el of document.querySelectorAll(selector)) {
-    const v = score(el);
-    if (v > bestScore) { best = el; bestScore = v; }
-  }
-  if (!best) return '';
-  best.scrollIntoView({block: 'center'});
-  best.focus({preventScroll: true});
-  if (strip && typeof best.value === 'string' && best.value) {
-    const cleaned = best.value.replace(/[.,]{1,2}\s*$/, '');
-    if (cleaned !== best.value) {
-      best.value = cleaned;
-      best.dispatchEvent(new Event('input', {bubbles: true}));
-    }
-  }
-  if (best.setSelectionRange && typeof best.value === 'string') {
-    try { best.setSelectionRange(best.value.length, best.value.length); } catch (e) {}
-  }
-  return (best.name || best.id || best.placeholder ||
-    best.getAttribute('aria-label') || best.tagName).slice(0, 70);
-})()
-"""
-
-
-def focus_search_field():
-    """მხოლოდ Chrome-ის პირველი ვებ-ტაბის საძიებო ველი."""
-    js = JS_FOCUS.replace("%STRIP%", "true" if CFG.get("strip_punct") else "false")
-    pages = cdp_pages()
-    if not pages:
-        raise RuntimeError("Chrome-ში ვებ-ტაბი ვერ მოიძებნა")
-    target = pages[0]
-    log(f"პირველი ტაბი: {target.get('title', '')[:100]} | {target.get('url', '')[:160]}")
-    c = None
+    if not candidates:
+        raise RuntimeError(
+            "პირველ ტაბში UI Automation-ით საძიებო ველი ვერ ამოვიცანი. "
+            "საიტმა შესაძლოა საძიებო ველი Windows Accessibility-ს არ გაუმჟღავნოს."
+        )
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    score, target, description = candidates[0]
     try:
-        c = CDP(target["webSocketDebuggerUrl"])
-        c.call("Page.enable")
-        c.call("Runtime.enable")
-        c.call("Page.bringToFront")
-        time.sleep(0.15)
-        desc = c.eval(js)
-        if not desc:
-            raise RuntimeError("პირველ ტაბში საძიებო ველი ვერ მოიძებნა")
-        log(f"პირველი ტაბის საძიებო ველი: {desc!r}")
-        return True
-    finally:
-        if c is not None:
-            c.close()
-
+        target.click_input()
+    except Exception:
+        target.set_focus()
+    time.sleep(0.12)
+    log(f"UIA საძიებო ველი: {description!r}, score={score}")
+    return True
 
 
 LAT = []
@@ -409,12 +354,11 @@ def _shot(manual=False):
         return
     time.sleep(CFG["paste_delay_ms"] / 1000.0)
 
-    # 3) ყოველთვის პირველი Chrome ტაბის ვებსაიტის საძიებო ველი.
-    # Ctrl+L fallback გამორთულია — მისამართის ზოლი სამიზნე არ არის.
+    # 3) გადავიდეთ უკვე გახსნილი Chrome-ის პირველ ტაბზე და ვიპოვოთ ვებ-საძიებო ველი UIA-ით.
     try:
         keyboard.send("ctrl+1")
         time.sleep(0.18)
-        focus_search_field()
+        focus_search_field(hwnd)
     except Exception as e:
         log(f"პირველი ტაბის საძიებო ველში გადასვლა ვერ მოხერხდა: {e}")
         fatal(f"სქრინშოტი აღებულია, მაგრამ პირველ ტაბში საძიებო ველი ვერ მოიძებნა.\\n\\n{e}")
@@ -505,8 +449,6 @@ def icon_img(on=True):
 
 def full_uninstall_and_quit(icon, item):
     subprocess.Popen('schtasks /delete /tn FastShot /f', shell=True)
-    subprocess.Popen('reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" '
-                     '/v ChromeFastShot /f', shell=True)
     icon.stop()
     time.sleep(0.4)
     os._exit(0)
@@ -544,17 +486,6 @@ def main():
         a, b, c = LAT[-1]
         icon.notify(f"კადრი {a:.0f}მს · კლიპბორდი {b:.0f}მს · სულ {c:.0f}მს", "FastShot")
 
-    def test_cdp(icon, item):
-        try:
-            icon.notify(f"პორტი ღიაა, ტაბები: {len(cdp_pages())}", "FastShot")
-        except Exception as e:
-            icon.notify(f"პორტი დახურულია: {e}", "FastShot")
-
-    def switch_mode(icon, item):
-        CFG["mode"] = "omnibox" if CFG["mode"] == "page_search" else "page_search"
-        save_cfg(CFG)
-        icon.update_menu()
-
     def switch_tab_mode(icon, item):
         CFG["first_tab"] = not CFG.get("first_tab")
         save_cfg(CFG)
@@ -577,7 +508,7 @@ def main():
         pystray.MenuItem("ტესტი (კადრი + ჩასმა)", test),
         pystray.MenuItem("ლოგი", lambda i, it: os.startfile(LOG_PATH)),
         pystray.MenuItem("სიჩქარის გაზომვა", bench),
-        pystray.MenuItem("პორტის შემოწმება", test_cdp),
+        pystray.MenuItem("Chrome-ის პოვნის ტესტი", lambda i, it: i.notify("Chrome მოიძებნა" if find_window() else "Chrome ვერ მოიძებნა", "FastShot")),
         pystray.MenuItem("ჰოთკიზის გადატვირთვა", reinstall),
         pystray.MenuItem("კონფიგი", lambda i, it: os.startfile(CFG_PATH)),
         pystray.MenuItem("გასვლა (3 წუთში ბრუნდება)", quit_),
