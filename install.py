@@ -61,7 +61,6 @@ xml = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>FastShot</Description><URI>\\FastShot</URI></RegistrationInfo>
   <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{USER}</UserId><Delay>PT20S</Delay>
-    <Repetition><Interval>PT3M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
   </LogonTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>{USER}</UserId>
     <LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
