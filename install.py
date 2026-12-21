@@ -90,7 +90,7 @@ print("5/5 FastShot-ის გაშვება...")
 import winreg
 try:
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                        r"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+                        r"Software\Microsoft\Windows\CurrentVersion\Run", 0,
                         winreg.KEY_SET_VALUE) as k:
         winreg.DeleteValue(k, "ChromeFastShot")
 except FileNotFoundError:
