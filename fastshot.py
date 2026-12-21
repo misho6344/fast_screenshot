@@ -447,14 +447,18 @@ def _flush_pending_key(code, token):
         item["timer"].cancel()
 
         # სწრაფი ცალკეული დაჭერები რიგით აღვადგინოთ.
-        for _ in range(item["completed"]):
-            keyboard.send(code)
+        try:
+            for _ in range(item["completed"]):
+                keyboard.send(code)
 
-        if item["down"]:
-            # ფიზიკური კლავიში ჯერ კიდევ დაჭერილია; გავატაროთ press,
-            # ხოლო რეალურ release-ს ქვემოთ არსებული hook გაატარებს.
-            _hotkey_forwarded.add(code)
-            keyboard.press(code)
+            if item["down"]:
+                # ფიზიკური კლავიში ჯერ კიდევ დაჭერილია; გავატაროთ press,
+                # ხოლო რეალურ release-ს ქვემოთ არსებული hook გაატარებს.
+                _hotkey_forwarded.add(code)
+                keyboard.press(code)
+        except Exception as e:
+            _hotkey_forwarded.discard(code)
+            log(f"ცალკეული კლავიშის აღდგენა ვერ მოხერხდა ({code}): {e}")
 
 
 def install_hotkey():
@@ -492,7 +496,7 @@ def install_hotkey():
     def flush_before_other_key(event):
         # თუ სხვა კლავიში დაიჭირეს, ჯერ pending punctuation გავატაროთ,
         # რათა ჩვეულებრივი ტექსტის მიმდევრობა არ აირიოს.
-        if event.scan_code in _hotkey_codes:
+        if event.scan_code in _hotkey_codes or not _hotkey_pending:
             return True
         with _hotkey_lock:
             pending_codes = [
