@@ -7,7 +7,6 @@ import faulthandler
 import io
 import json
 import os
-import sys
 import time
 import threading
 import subprocess
@@ -31,6 +30,17 @@ APPDIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "
 os.makedirs(APPDIR, exist_ok=True)
 CFG_PATH = os.path.join(APPDIR, "config.json")
 LOG_PATH = os.path.join(APPDIR, "fastshot.log")
+# Keep diagnostics bounded; rotate once at startup, not on every log write.
+try:
+    if os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 1_000_000:
+        old_log = LOG_PATH + ".1"
+        try:
+            os.remove(old_log)
+        except FileNotFoundError:
+            pass
+        os.replace(LOG_PATH, old_log)
+except OSError:
+    pass
 
 DEFAULTS = {
     "scan_codes": [51, 52],          # 51 = მძიმე, 52 = წერტილი (ფიზიკური კლავიშები)
@@ -115,6 +125,8 @@ kernel32.GlobalLock.argtypes = [wt.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [wt.HGLOBAL]
 kernel32.GlobalUnlock.restype = wt.BOOL
+kernel32.GlobalFree.argtypes = [wt.HGLOBAL]
+kernel32.GlobalFree.restype = wt.HGLOBAL
 
 GMEM_MOVEABLE = 0x0002
 CF_DIB = 8
@@ -122,30 +134,44 @@ SW_RESTORE = 9
 
 
 def copy_image_to_clipboard(img):
+    # capture() უკვე RGB სურათს აბრუნებს, ამიტომ ზედმეტ convert()-ასლს არ ვქმნით.
     buf = io.BytesIO()
-    img.convert("RGB").save(buf, "BMP")
-    data = buf.getvalue()[14:]
-    buf.close()
+    try:
+        img.save(buf, format="BMP")
+        data = buf.getvalue()[14:]  # CF_DIB-ს BMP file header არ სჭირდება.
+    finally:
+        buf.close()
+
     for _ in range(40):
         if user32.OpenClipboard(None):
             break
         time.sleep(0.001)
     else:
         raise RuntimeError("კლიპბორდი დაკავებულია")
+
+    h = None
     try:
-        user32.EmptyClipboard()
+        if not user32.EmptyClipboard():
+            raise RuntimeError("კლიპბორდის გასუფთავება ვერ შესრულდა")
         h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h:
+            raise ctypes.WinError(ctypes.get_last_error())
         p = kernel32.GlobalLock(h)
+        if not p:
+            raise ctypes.WinError(ctypes.get_last_error())
         ctypes.memmove(p, data, len(data))
         kernel32.GlobalUnlock(h)
         if not user32.SetClipboardData(CF_DIB, h):
-            raise RuntimeError("SetClipboardData ვერ შესრულდა")
+            raise ctypes.WinError(ctypes.get_last_error())
+        h = None  # წარმატების შემდეგ მეხსიერებას Windows მართავს.
     finally:
+        if h:
+            kernel32.GlobalFree(h)
         user32.CloseClipboard()
 
 
 def capture():
-    with mss.mss() as sct:
+    with mss.MSS() as sct:
         r = CFG.get("region") or []
         idx = int(CFG.get("monitor", 1))
         if len(r) == 4:
@@ -211,18 +237,20 @@ def set_foreground(hwnd):
 def bring_chrome_forward():
     """იპოვოს უკვე გაშვებული Chrome-ის მთავარი ფანჯარა; ახალ პროფილს/Chrome-ს არ ქმნის."""
     found = []
+    process_names = {}  # ერთი PID-ის სახელი მხოლოდ ერთხელ წავიკითხოთ.
+    import psutil
 
     @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     def cb(hwnd, _):
         if user32.IsWindowVisible(hwnd) and window_title(hwnd):
             pid = wt.DWORD()
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            try:
-                import psutil
-                name = psutil.Process(pid.value).name().lower()
-            except Exception:
-                name = ""
-            if name == "chrome.exe":
+            if pid.value not in process_names:
+                try:
+                    process_names[pid.value] = psutil.Process(pid.value).name().lower()
+                except (psutil.Error, OSError):
+                    process_names[pid.value] = ""
+            if process_names[pid.value] == "chrome.exe":
                 # Chrome-ის ზედა დონის მთავარი ფანჯარა და არა popup/tool window
                 cls = ctypes.create_unicode_buffer(256)
                 user32.GetClassNameW(hwnd, cls, 256)
@@ -243,7 +271,7 @@ def bring_chrome_forward():
 
 
 def focus_search_field(hwnd):
-    """Chrome-ის პირველი ტაბის ვებ-კონტენტში საძიებო Edit-ის პოვნა Windows UI Automation-ით."""
+    """Chrome-ის პირველ ტაბში საიტის ტექსტური ძიების/შეტყობინების ველის პოვნა UI Automation-ით."""
     try:
         from pywinauto import Desktop
     except Exception as e:
@@ -256,7 +284,20 @@ def focus_search_field(hwnd):
         pass
 
     candidates = []
-    # Chrome-ის UIA ხე შეიძლება ღრმა იყოს; ვეძებთ მხოლოდ რედაქტირებად ველებს.
+    visible_fields = []
+    # მხოლოდ აშკარად ტექსტურ საძიებო/შეტყობინების ველებს ვირჩევთ.
+    positive_terms = (
+        "search", "find", "query", "keyword", "prompt", "message",
+        "ask", "type a message", "write a message", "enter text",
+        "ძიებ", "ძებნ", "მოძებნ", "შეტყობინ", "მომწერ", "კითხვის",
+        "მოთხოვნ", "ტექსტის შეყვან"
+    )
+    negative_terms = (
+        "address", "omnibox", "location bar", "მისამართ",
+        "password", "email", "username", "user name", "phone",
+        "სახელი", "პაროლი", "ელფოსტ", "ელ.ფოსტ", "ტელეფონ"
+    )
+
     for control in win.descendants():
         try:
             info = control.element_info
@@ -267,56 +308,50 @@ def focus_search_field(hwnd):
             aid = (info.automation_id or "").strip()
             cls = (info.class_name or "").strip()
             meta = " ".join((name, aid, cls)).lower()
-            # მისამართის ზოლი არასდროს არის საძიებო ველი.
-            if "omnibox" in meta or "address" in meta or "მისამართ" in meta:
+
+            # მისამართის ზოლი და პირადი მონაცემების ველები არასდროს ავირჩიოთ.
+            if any(term in meta for term in negative_terms):
                 continue
-            score = 0
-            terms = ("search", "ძებნ", "ძიებ", "find", "query", "keyword")
-            if any(t in meta for t in terms):
-                score += 100
-            if "search" in aid.lower() or "search" in cls.lower():
-                score += 60
+
             try:
                 rect = info.rectangle
-                width = rect.width()
-                height = rect.height()
-                if width >= 100 and height >= 15:
-                    score += 10
-                if width <= 0 or height <= 0:
+                width, height = rect.width(), rect.height()
+                if width < 100 or height < 15:
                     continue
             except Exception:
                 continue
-            # ცარიელი/უსახელო Edit-ები არ ავირჩიოთ, რათა შემთხვევით სხვა ველში არ ჩავწეროთ.
-            if score >= 100:
-                candidates.append((score, control, name or aid or cls))
+
+            label = name or aid or cls or "(უსახელო)"
+            visible_fields.append(f"{ctype}:{label[:100]}")
+
+            matches = [term for term in positive_terms if term in meta]
+            if matches:
+                # უფრო კონკრეტულ, პირდაპირ დასახელებულ ველს უპირატესობა აქვს.
+                score = 100 + max(len(term) for term in matches)
+                if "gemini" in meta and any(
+                    term in meta for term in ("prompt", "message", "ask")
+                ):
+                    score += 10
+                candidates.append((score, control, label))
         except Exception:
             continue
 
     if not candidates:
-        visible_fields = []
-        try:
-            for control in win.descendants():
-                info = control.element_info
-                if info.control_type in ("Edit", "ComboBox"):
-                    label = (info.name or info.automation_id or info.class_name or "").strip()
-                    if label:
-                        visible_fields.append(f"{info.control_type}:{label[:70]}")
-        except Exception:
-            pass
-        log("UIA ველები (საძიებო ვერ მოიძებნა): " + repr(visible_fields[:30]))
+        log("UIA ველები (საძიებო/შეტყობინების ველი ვერ მოიძებნა): " + repr(visible_fields[:40]))
         raise RuntimeError(
-            "პირველ ტაბში საძიებო ველი Windows UI Automation-ით ვერ ამოვიცანი. "
-            "საიტმა შესაძლოა ველი Accessibility-ს არ გაუმჟღავნოს ან მას Search სახელი არ ჰქონდეს. "
-            "სხვა ველში სურათს განზრახ არ ჩავსვამ."
+            "პირველ ტაბში საიტის საძიებო ან შეტყობინების ველი ვერ ამოვიცანი. "
+            "ველს უნდა ჰქონდეს ამოცნობადი სახელი, მაგალითად Search, Ask, Prompt ან Message. "
+            "გაურკვეველ ველში სურათს განზრახ არ ჩავსვამ."
         )
+
     candidates.sort(key=lambda item: item[0], reverse=True)
     score, target, description = candidates[0]
     try:
         target.click_input()
     except Exception:
         target.set_focus()
-    time.sleep(0.12)
-    log(f"UIA საძიებო ველი: {description!r}, score={score}")
+    time.sleep(0.15)
+    log(f"საიტის ტექსტური ველი: {description!r}, score={score}")
     return True
 
 
@@ -436,7 +471,7 @@ def install_hotkey():
 
 def watchdog():
     while True:
-        time.sleep(15)
+        time.sleep(60)
         try:
             lst = getattr(keyboard, "_listener", None)
             alive = bool(lst and getattr(lst, "listening", False))
