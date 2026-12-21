@@ -15,7 +15,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TARGET = os.path.join(os.environ["LOCALAPPDATA"], "FastShot")
 EXE = os.path.join(TARGET, "fastshot.exe")
 USER = f'{os.environ["USERDOMAIN"]}\\{os.environ["USERNAME"]}'
-CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 
 print("1/5 დამოკიდებულებები...")
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q",
@@ -37,6 +36,9 @@ args = [sys.executable, "-m", "PyInstaller", "--onefile", "--noconsole",
         "--name", "fastshot", "--icon", ico, "--uac-admin",
         "--hidden-import", "pystray._win32",
         "--hidden-import", "keyboard",
+        "--hidden-import", "pywinauto",
+        "--hidden-import", "pywinauto.controls.uiawrapper",
+        "--hidden-import", "psutil",
         "--distpath", os.path.join(HERE, "dist"),
         "--workpath", os.path.join(HERE, "build"),
         "--specpath", HERE, "--noconfirm",
@@ -83,16 +85,18 @@ with open(xpath, "w", encoding="utf-16") as f:
     f.write(xml)
 subprocess.check_call(["schtasks", "/create", "/tn", "FastShot", "/xml", xpath, "/f"])
 
-print("5/5 Chrome-ის ავტოგაშვება...")
+print("5/5 FastShot-ის გაშვება...")
+# ძველი ვერსიის ChromeFastShot ავტოგაშვების ჩანაწერის მოცილება.
 import winreg
-cmd = (f'"{CHROME}" --remote-debugging-port=9222 '
-       f'--user-data-dir="%LOCALAPPDATA%\\ChromeFastShot" '
-       f'--restore-last-session --no-first-run --no-default-browser-check')
-with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                    r"Software\Microsoft\Windows\CurrentVersion\Run", 0,
-                    winreg.KEY_SET_VALUE) as k:
-    winreg.SetValueEx(k, "ChromeFastShot", 0, winreg.REG_SZ, cmd)
+try:
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                        r"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+                        winreg.KEY_SET_VALUE) as k:
+        winreg.DeleteValue(k, "ChromeFastShot")
+except FileNotFoundError:
+    pass
 
+# Chrome არ იხსნება და მის პროფილს/პარამეტრებს არ ვეხებით.
 subprocess.Popen([EXE])
 print(f"\nდაყენებულია: {EXE}\nავტოგაშვება ჩართულია. ჰოთკიზი: მძიმე + წერტილი")
 input("\nEnter...")
