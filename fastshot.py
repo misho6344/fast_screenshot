@@ -278,44 +278,60 @@ class CDP:
 JS_FOCUS = r"""
 (() => {
   const strip = %STRIP%;
+  const selector = [
+    'input[type="search"]', 'input[role="searchbox"]', '[role="searchbox"]',
+    'input[name="q"]', 'input[name="s"]', 'input[name="search"]',
+    'input[name="query"]', 'input[name="keyword"]',
+    'input[placeholder*="search" i]', 'input[aria-label*="search" i]',
+    'input[placeholder*="ძებნ"]', 'input[aria-label*="ძებნ"]',
+    'form[role="search"] input:not([type="hidden"])',
+    'form[action*="search" i] input:not([type="hidden"])',
+    '[contenteditable="true"][role="searchbox"]'
+  ].join(',');
+  const visible = el => {
+    const r = el.getBoundingClientRect(), st = getComputedStyle(el);
+    return r.width >= 40 && r.height >= 10 && r.bottom > 0 && r.top < innerHeight &&
+      st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0' &&
+      !el.disabled && !el.readOnly;
+  };
   const score = el => {
-    const s = (el.name+' '+el.id+' '+el.placeholder+' '+(el.getAttribute('aria-label')||'')).toLowerCase();
+    if (!visible(el)) return -1;
+    const form = el.closest('form');
+    const s = [el.type, el.name, el.id, el.placeholder,
+      el.getAttribute('aria-label'), el.getAttribute('role'),
+      form?.getAttribute('role'), form?.getAttribute('action')].join(' ').toLowerCase();
     let v = 0;
-    if (el.type === 'search') v += 60;
-    if (el.getAttribute('role') === 'searchbox') v += 55;
-    if (['q','s','search','query','keyword','keywords'].includes(el.name)) v += 45;
-    if (s.includes('search') || s.includes('ძებნ') || s.includes('query')) v += 40;
+    if (el.type === 'search') v += 100;
+    if (['q','s','search','query','keyword'].includes(el.name)) v += 90;
+    if (s.includes('search') || s.includes('ძებნ')) v += 70;
+    if (el.getAttribute('role') === 'searchbox') v += 80;
+    if (form?.getAttribute('role') === 'search') v += 60;
+    if (form?.getAttribute('action')?.toLowerCase().includes('search')) v += 50;
     const r = el.getBoundingClientRect();
-    if (r.width < 40 || r.height < 10) return -1;
-    const st = getComputedStyle(el);
-    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') return -1;
-    if (r.top > innerHeight || r.bottom < 0) return -1;
-    v += Math.min(r.width, 600) / 20;
-    if (r.top < innerHeight * 0.4) v += 25;
+    v += Math.min(r.width, 600) / 30;
+    if (r.top < innerHeight * 0.4) v += 10;
     return v;
   };
-  let best = null, bestV = 0;
-  const sel = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio])' +
-              ':not([type=submit]):not([type=button]), textarea, [role=searchbox]';
-  for (const el of document.querySelectorAll(sel)) {
+  let best = null, bestScore = 0;
+  for (const el of document.querySelectorAll(selector)) {
     const v = score(el);
-    if (v > bestV) { bestV = v; best = el; }
+    if (v > bestScore) { best = el; bestScore = v; }
   }
   if (!best) return '';
   best.scrollIntoView({block: 'center'});
-  best.focus();
+  best.focus({preventScroll: true});
   if (strip && typeof best.value === 'string' && best.value) {
-    const cleaned = best.value.replace(/[.,]{1,2}\s*$/, '');
+    const cleaned = best.value.replace(/[.,]{1,2}\\s*$/, '');
     if (cleaned !== best.value) {
       best.value = cleaned;
       best.dispatchEvent(new Event('input', {bubbles: true}));
     }
   }
   if (best.setSelectionRange && typeof best.value === 'string') {
-    const n = best.value.length;
-    try { best.setSelectionRange(n, n); } catch (e) {}
+    try { best.setSelectionRange(best.value.length, best.value.length); } catch (e) {}
   }
-  return (best.name || best.id || best.placeholder || best.tagName).slice(0, 50);
+  return (best.name || best.id || best.placeholder ||
+    best.getAttribute('aria-label') || best.tagName).slice(0, 70);
 })()
 """
 
