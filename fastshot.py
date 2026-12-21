@@ -243,7 +243,7 @@ def bring_chrome_forward():
 
 
 def focus_search_field(hwnd):
-    """Chrome-ის პირველი ტაბის ვებ-კონტენტში საძიებო Edit-ის პოვნა Windows UI Automation-ით."""
+    """Chrome-ის პირველ ტაბში Gemini-ის prompt ველის პოვნა Windows UI Automation-ით."""
     try:
         from pywinauto import Desktop
     except Exception as e:
@@ -256,7 +256,7 @@ def focus_search_field(hwnd):
         pass
 
     candidates = []
-    # Chrome-ის UIA ხე შეიძლება ღრმა იყოს; ვეძებთ მხოლოდ რედაქტირებად ველებს.
+    visible_fields = []
     for control in win.descendants():
         try:
             info = control.element_info
@@ -267,56 +267,53 @@ def focus_search_field(hwnd):
             aid = (info.automation_id or "").strip()
             cls = (info.class_name or "").strip()
             meta = " ".join((name, aid, cls)).lower()
-            # მისამართის ზოლი არასდროს არის საძიებო ველი.
-            if "omnibox" in meta or "address" in meta or "მისამართ" in meta:
+
+            # Chrome-ის მისამართის/ძიების ზოლი არასდროს ავირჩიოთ.
+            if any(term in meta for term in (
+                "address", "omnibox", "location bar", "მისამართ"
+            )):
                 continue
-            score = 0
-            terms = ("search", "ძებნ", "ძიებ", "find", "query", "keyword")
-            if any(t in meta for t in terms):
-                score += 100
-            if "search" in aid.lower() or "search" in cls.lower():
-                score += 60
+
             try:
                 rect = info.rectangle
-                width = rect.width()
-                height = rect.height()
-                if width >= 100 and height >= 15:
-                    score += 10
+                width, height = rect.width(), rect.height()
                 if width <= 0 or height <= 0:
                     continue
             except Exception:
                 continue
-            # ცარიელი/უსახელო Edit-ები არ ავირჩიოთ, რათა შემთხვევით სხვა ველში არ ჩავწეროთ.
-            if score >= 100:
-                candidates.append((score, control, name or aid or cls))
+
+            label = name or aid or cls or "(უსახელო)"
+            visible_fields.append(f"{ctype}:{label[:100]}")
+
+            # Gemini-ის prompt ველის ზუსტი/ცნობილი სახელები.
+            gemini_prompt = (
+                "enter a prompt for gemini" in meta
+                or ("gemini" in meta and any(
+                    term in meta for term in ("prompt", "message", "ask")
+                ))
+            )
+            if gemini_prompt:
+                # სამიზნე ველი უნდა იყოს რეალურად ხილული და საკმარისი ზომის.
+                if width >= 100 and height >= 15:
+                    candidates.append((200, control, label))
         except Exception:
             continue
 
     if not candidates:
-        visible_fields = []
-        try:
-            for control in win.descendants():
-                info = control.element_info
-                if info.control_type in ("Edit", "ComboBox"):
-                    label = (info.name or info.automation_id or info.class_name or "").strip()
-                    if label:
-                        visible_fields.append(f"{info.control_type}:{label[:70]}")
-        except Exception:
-            pass
-        log("UIA ველები (საძიებო ვერ მოიძებნა): " + repr(visible_fields[:30]))
+        log("UIA ველები (Gemini prompt ვერ მოიძებნა): " + repr(visible_fields[:40]))
         raise RuntimeError(
-            "პირველ ტაბში საძიებო ველი Windows UI Automation-ით ვერ ამოვიცანი. "
-            "საიტმა შესაძლოა ველი Accessibility-ს არ გაუმჟღავნოს ან მას Search სახელი არ ჰქონდეს. "
+            "Gemini-ის prompt ველი ვერ ამოვიცანი. "
             "სხვა ველში სურათს განზრახ არ ჩავსვამ."
         )
+
     candidates.sort(key=lambda item: item[0], reverse=True)
     score, target, description = candidates[0]
     try:
         target.click_input()
     except Exception:
         target.set_focus()
-    time.sleep(0.12)
-    log(f"UIA საძიებო ველი: {description!r}, score={score}")
+    time.sleep(0.15)
+    log(f"Gemini prompt ველი: {description!r}, score={score}")
     return True
 
 
