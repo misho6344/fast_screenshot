@@ -433,6 +433,7 @@ _hotkey_pending = {}
 _hotkey_forwarded = set()
 _hotkey_chord_active = False
 _hotkey_chord_down = set()
+_hotkey_codes = set()
 HOTKEY_CHORD_WINDOW = 0.10
 
 
@@ -443,6 +444,7 @@ def _flush_pending_key(code, token):
         if item is None or item["token"] is not token:
             return
         del _hotkey_pending[code]
+        item["timer"].cancel()
 
         # სწრაფი ცალკეული დაჭერები რიგით აღვადგინოთ.
         for _ in range(item["completed"]):
@@ -457,7 +459,7 @@ def _flush_pending_key(code, token):
 
 def install_hotkey():
     """მძიმე და წერტილი ჩვეულებრივ მუშაობს; მხოლოდ ერთდროული კომბინაცია იბლოკება."""
-    global _handles, _hotkey_chord_active
+    global _handles, _hotkey_chord_active, _hotkey_codes
 
     # ძველი hook-ები მოვხსნათ. ჯერ pending ცალკეული კლავიშები აღვადგინოთ.
     for handle in _handles:
@@ -485,6 +487,21 @@ def install_hotkey():
         raise ValueError("ჰოთკიზს ზუსტად ორი განსხვავებული scan code უნდა ჰქონდეს")
 
     suppress = bool(CFG.get("suppress_keys", True))
+    _hotkey_codes = set(codes)
+
+    def flush_before_other_key(event):
+        # თუ სხვა კლავიში დაიჭირეს, ჯერ pending punctuation გავატაროთ,
+        # რათა ჩვეულებრივი ტექსტის მიმდევრობა არ აირიოს.
+        if event.scan_code in _hotkey_codes:
+            return True
+        with _hotkey_lock:
+            pending_codes = [
+                (code, item["token"])
+                for code, item in list(_hotkey_pending.items())
+            ]
+            for code, token in pending_codes:
+                _flush_pending_key(code, token)
+        return True
 
     def make_press_handler(code):
         def on_press(_event):
@@ -577,6 +594,11 @@ def install_hotkey():
                 return True
 
         return on_release
+
+    # Non-target კლავიშის event-მდე pending punctuation გავატაროთ.
+    # ეს hook მხოლოდ მაშინ არის საჭირო, როცა selective suppression ჩართულია.
+    if suppress:
+        _handles.append(keyboard.hook(flush_before_other_key, suppress=True))
 
     # suppress hook-ები გადაწყვეტილებას თითოეულ event-ზე callback-ის დაბრუნებული
     # მნიშვნელობით იღებენ. უბრალო დაჭერისას event დროებით ინახება და აღდგება.
